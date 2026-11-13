@@ -1,0 +1,21 @@
+{
+  "name": "bb-plugin-notion",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bb": {
+    "name": "Notion [Experimental]",
+    "description": "Search, read, create and edit Notion pages from BB, agents and the CLI through Notion’s official MCP sign-in.",
+    "branding": {
+      "icon": "AlignLeft"
+    },
+    "server": "./server.mjs",
+    "app": "./app.tsx",
+    "skills": [
+      "skills"
+    ]
+  },
+  "dependencies": {
+    "@earendil-works/pi-mcp": "1.5.2"
+  }
+}

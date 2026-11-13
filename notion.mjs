@@ -1,0 +1,130 @@
+// Notion pages through the official Notion MCP server. Four tools only; nothing is cached or synced locally.
+import { McpClient, StreamableHttpTransport, McpError, McpAuthRequiredError } from '@earendil-works/pi-mcp';
+import { createMcpAuthProvider, McpOAuthAuthorizationRequiredError } from '@earendil-works/pi-mcp/oauth';
+
+export const MAX = { query: 500, title: 500, text: 100_000, results: 25 };
+const NOT_CONNECTED = 'Notion isn’t connected. Connect it in Settings → Notion.';
+const UNKNOWN_CREATE = 'Notion may or may not have created the page. Search for it before creating it again.';
+
+export class NotionError extends Error {
+  constructor(code, message) { super(message); this.code = code; }
+}
+
+/** One MCP session with the stored access; the auth provider refreshes an expired token under the store lock. */
+export async function connectMcp(options) {
+  const auth = createMcpAuthProvider({ ...options, settings: () => options.settings, onChallenge: () => {} });
+  const client = new McpClient({ name: 'bb-notion', version: '0.1.0', requestTimeoutMs: 60_000 });
+  const close = async () => { await auth.settled(); await client.close(); };
+  try { await client.connect(new StreamableHttpTransport({ url: options.serverUrl, authProvider: auth })); }
+  catch (e) { await close(); throw e; }
+  return { client, close };
+}
+
+/** A Notion page id from an id, a UUID or a Notion page link. */
+export function pageId(value) {
+  if (typeof value !== 'string') return null;
+  let s = value.trim();
+  try { const u = new URL(s); if (!/(^|\.)notion\.(so|site|com)$/.test(u.hostname)) return null; s = u.pathname.replace(/\/+$/, ''); } catch {}
+  const hex = s.match(/([0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12})$/i)?.[1].replace(/-/g, '').toLowerCase();
+  return hex ? `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}` : null;
+}
+
+const object = v => { if (!v || typeof v !== 'object' || Array.isArray(v)) throw new NotionError('invalid', 'Expected an object.'); return v; };
+function text(v, name, max, { required = true } = {}) {
+  if (v === undefined && !required) return undefined;
+  if (typeof v !== 'string' || (required && !v.trim())) throw new NotionError('invalid', `${name} is required.`);
+  if (v.length > max) throw new NotionError('invalid', `${name} is longer than ${max} characters.`);
+  return v;
+}
+function page(v) { const id = pageId(v); if (!id) throw new NotionError('invalid', 'page must be a Notion page id or link.'); return id; }
+
+/** Input parsers shared by RPC, agent tools and the CLI (trust boundary). */
+export const parse = {
+  status: () => null,
+  search: v => {
+    const { query, limit = 10 } = object(v);
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX.results) throw new NotionError('invalid', `limit must be 1–${MAX.results}.`);
+    return { query: text(query, 'query', MAX.query), limit };
+  },
+  fetch: v => ({ page: page(object(v).page) }),
+  create: v => { const o = object(v); return { title: text(o.title, 'title', MAX.title), content: text(o.content, 'content', MAX.text, { required: false }), parent: o.parent === undefined ? undefined : page(o.parent) }; },
+  update: v => { const o = object(v); return { page: page(o.page), oldText: text(o.oldText, 'oldText', MAX.text), newText: text(o.newText ?? '', 'newText', MAX.text, { required: false }) }; },
+};
+
+const str = v => (typeof v === 'string' ? v : undefined);
+// Page links without Notion's tracking query.
+const link = v => { try { const u = new URL(v); u.search = ''; u.hash = ''; return u.href; } catch { return undefined; } };
+/** The editable page body of a fetch result (`<content>` … `</content>` inside Notion's `<page>` wrapper), or null. */
+export function contentOf(text) {
+  const open = '<content>\n', close = '\n</content>';
+  const a = text.indexOf(open), b = text.lastIndexOf(close);
+  return a >= 0 && b >= a + open.length - 1 ? text.slice(a + open.length, Math.max(b, a + open.length)) : null;
+}
+/** Notion MCP's observed envelope: exactly one text part with a JSON object; async or warned writes need a person. */
+function decode(result) {
+  if (result.isError === true) {
+    const message = result.content?.find(c => c.type === 'text')?.text?.slice(0, 500) || 'Notion refused the request.';
+    throw new NotionError('refused', message);
+  }
+  if (result.content?.length !== 1 || result.content[0].type !== 'text') throw new NotionError('unexpected', 'Notion returned an unexpected response.');
+  let data;
+  try { data = JSON.parse(result.content[0].text); } catch { throw new NotionError('unexpected', 'Notion returned an unexpected response.'); }
+  if (!data || typeof data !== 'object') throw new NotionError('unexpected', 'Notion returned an unexpected response.');
+  if (data.object === 'async_task' || data.warnings?.length) throw new NotionError('needs_review', 'Notion accepted the change with warnings or later; check the page in Notion.');
+  return data;
+}
+
+/**
+ * `options`: MCP client options (null without an https app URL). `access`: { load() → oauth state, dropTokens() }.
+ * `connect` is replaceable for tests.
+ */
+export function makeNotion(options, access, connect = connectMcp) {
+  // `once`: a write that must not be repeated blindly; failures after the request left (or an unreadable answer) are `unknown_outcome`.
+  async function call(name, args, signal, { once = false } = {}) {
+    if (!options) throw new NotionError('unavailable', 'BB has no https app address, so Notion can’t be used.');
+    if (!access.load()?.tokens) throw new NotionError('not_connected', NOT_CONNECTED);
+    let session, sent = false;
+    try {
+      // shortcut: one MCP session per call (an extra initialize round trip); keep a pooled session if calls get frequent.
+      session = await connect(options);
+      sent = true;
+      return decode(await session.client.callTool(name, args, { signal }));
+    } catch (e) {
+      if (e instanceof NotionError) throw once && e.code === 'unexpected' ? new NotionError('unknown_outcome', UNKNOWN_CREATE) : e;
+      // pi-mcp resends a request only after a 401, which Notion did not act on.
+      if (e instanceof McpOAuthAuthorizationRequiredError || e instanceof McpAuthRequiredError) { access.dropTokens(); throw new NotionError('not_connected', NOT_CONNECTED); }
+      if (once && sent) throw new NotionError('unknown_outcome', UNKNOWN_CREATE);
+      if (signal?.aborted) throw new NotionError('cancelled', 'Cancelled.');
+      if (e instanceof McpError) throw new NotionError('refused', String(e.message).slice(0, 500));
+      throw new NotionError('unavailable', 'Couldn’t reach Notion. Try again.');
+    } finally { await session?.close().catch(() => {}); }
+  }
+
+  return {
+    async search({ query, limit }, signal) {
+      const d = await call('notion-search', { query, query_type: 'internal', page_size: limit, max_highlight_length: 0 }, signal);
+      if (!Array.isArray(d.results)) throw new NotionError('unexpected', 'Notion returned an unexpected response.');
+      const results = d.results.filter(r => typeof r?.id === 'string').slice(0, limit)
+        .map(r => ({ id: r.id, title: str(r.title) ?? '', url: link(r.url), type: str(r.type), timestamp: str(r.timestamp) }));
+      return { results, more: d.has_more === true || Boolean(d.next_cursor) || d.results.length > limit };
+    },
+    async fetch({ page }, signal) {
+      const d = await call('notion-fetch', { id: page }, signal);
+      if (typeof d.text !== 'string') throw new NotionError('unexpected', 'Notion returned an unexpected response.');
+      const truncated = d.truncated === true || d.text.length > MAX.text;
+      return { page, title: str(d.title), url: link(d.url), text: d.text.slice(0, MAX.text), content: truncated ? null : contentOf(d.text), truncated };
+    },
+    async create({ title, content, parent }, signal) {
+      // No parent: `draft`, a private workspace-level page of the signed-in user (Notion's documented mode; it can't take a parent).
+      const where = parent ? { parent: { type: 'page_id', page_id: parent } } : { creation_mode: 'draft' };
+      const d = await call('notion-create-pages', { ...where, allow_async: false, pages: [{ properties: { title }, ...(content ? { content } : {}) }] }, signal, { once: true });
+      const created = d.pages?.[0];
+      if (d.pages?.length !== 1 || typeof created?.id !== 'string') throw new NotionError('unknown_outcome', UNKNOWN_CREATE);
+      return { page: pageId(created.id) ?? created.id, url: link(created.url) };
+    },
+    async update({ page, oldText, newText }, signal) {
+      await call('notion-update-page', { page_id: page, command: 'update_content', content_updates: [{ old_str: oldText, new_str: newText }], allow_async: false }, signal);
+      return { page };
+    },
+  };
+}
