@@ -135,19 +135,25 @@ function SearchView({ query, setQuery, hits, setHits }: { query: string; setQuer
   const call = useNotion();
   const navigate = useBbNavigate();
   const [busy, setBusy] = useState(false);
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!query.trim()) return;
+  // An empty query lists the pages shared with BB.
+  const run = async (q: string) => {
     setBusy(true);
-    setHits(await call("search", { query: query.trim(), limit: 20 }));
+    setHits(await call("search", { query: q.trim(), limit: 25 }));
     setBusy(false);
+  };
+  useEffect(() => {
+    if (!hits) void run("");
+  }, []);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void run(query);
   };
   return (
     <>
       <div className="flex flex-col gap-2 sm:flex-row">
-        <form role="search" onSubmit={(e) => void submit(e)} className="flex min-w-0 flex-1 gap-2">
+        <form role="search" onSubmit={submit} className="flex min-w-0 flex-1 gap-2">
           <input type="search" aria-label="Search Notion" placeholder="Search Notion" className={`${FIELD} h-8`} value={query} maxLength={500} onChange={(e) => setQuery(e.target.value)} autoFocus />
-          <button type="submit" className={PRIMARY} disabled={busy || !query.trim()}>{busy ? "Searching…" : "Search"}</button>
+          <button type="submit" className={PRIMARY} disabled={busy}>{busy ? "Searching…" : "Search"}</button>
         </form>
         <button type="button" className={OUTLINE} onClick={() => navigate.toPluginPanel(PANEL, { subPath: "new" })}>
           <Icon name="Plus" className="size-3.5" aria-hidden="true" />
@@ -156,7 +162,7 @@ function SearchView({ query, setQuery, hits, setHits }: { query: string; setQuer
       </div>
       <div aria-live="polite">
         {!hits ? (
-          <p className="text-xs text-muted-foreground">Search the pages and databases you shared with BB.</p>
+          <p className="text-xs text-muted-foreground" role="status">Loading your Notion pages…</p>
         ) : !hits.ok ? (
           <Alert>{hits.error.message}</Alert>
         ) : hits.results.length === 0 ? (
@@ -174,7 +180,7 @@ function SearchView({ query, setQuery, hits, setHits }: { query: string; setQuer
                 </li>
               ))}
             </ul>
-            {hits.more ? <p className="mt-2 text-xs text-muted-foreground">Showing the first {hits.results.length}. Refine the search to narrow it down.</p> : null}
+            {hits.more ? <p className="mt-2 text-xs text-muted-foreground">Showing the first {hits.results.length}. Search to narrow it down.</p> : null}
           </>
         )}
       </div>

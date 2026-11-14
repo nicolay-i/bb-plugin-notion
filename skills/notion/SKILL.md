@@ -10,7 +10,7 @@ Works on the user's real Notion workspace through Notion's official MCP server. 
 - Connect once in BB Settings → Notion (sign-in happens at BB's app address). `bb notion status` shows the state and the sign-in link. When a call answers `not_connected`, tell the user to connect; don't retry.
 - Agent tools: `notion_search`, `notion_fetch`, `notion_create_page`, `notion_update_page`.
 - CLI (runs on the BB server; text arguments only, no file paths):
-  - `bb notion search <query> [--limit N]` (max 25)
+  - `bb notion search [query] [--limit N]` (max 25; no query lists pages shared with BB)
   - `bb notion fetch <page-id-or-link>`
   - `bb notion create --title <title> [--content <markdown>] [--parent <page-id-or-link>]` — a page inside `--parent`, or a new private page
   - `bb notion update <page-id-or-link> --old <text> --new <text>`

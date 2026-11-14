@@ -19,7 +19,9 @@ for (const v of ['https://evil.example/416cb738358781dea88ef926ac436ff4', '416cb
 
 // Parsers are the trust boundary for RPC, tools and CLI.
 assert.deepEqual(parse.search({ query: 'plans' }), { query: 'plans', limit: 10 });
-for (const bad of [{}, { query: ' ' }, { query: 'x'.repeat(501) }, { query: 'a', limit: 26 }, { query: 'a', limit: 1.5 }, null, []]) assert.throws(() => parse.search(bad));
+assert.deepEqual(parse.search({}), { query: '', limit: 10 }, 'empty query lists pages');
+assert.deepEqual(parse.search({ query: '  ' }), { query: '', limit: 10 });
+for (const bad of [{ query: 1 }, { query: 'x'.repeat(501) }, { query: 'a', limit: 26 }, { query: 'a', limit: 1.5 }, null, []]) assert.throws(() => parse.search(bad));
 assert.throws(() => parse.fetch({ page: 'nope' }), /page must be/);
 assert.throws(() => parse.create({ title: '' }));
 assert.deepEqual(parse.update({ page: ID, oldText: 'a' }), { page: ID, oldText: 'a', newText: '' });
@@ -121,7 +123,7 @@ connected = true;
 
 // CLI.
 const cli = argv => runCli(argv, api);
-assert.match((await cli([])).stdout, /bb notion search <query>/);
+assert.match((await cli([])).stdout, /bb notion search \[query\]/);
 assert.equal((await cli(['constructor'])).exitCode, 2);
 assert.equal((await cli(['fetch', 'nope'])).exitCode, 2);
 assert.equal((await cli(['fetch', ID, 'extra'])).exitCode, 2);
@@ -130,6 +132,8 @@ reply = () => ok({ results: [{ id: 'p1', title: 'Plan', url: 'https://app.notion
 assert.deepEqual(await cli(['search', 'road', 'map', '--limit', '3']), { exitCode: 0, stdout: 'Plan\n  https://app.notion.com/p/1\n' });
 assert.deepEqual(calls.at(-1)[1].query, 'road map');
 assert.equal((await cli(['search', 'x', '--limit', 'many'])).exitCode, 2);
+assert.equal((await cli(['search'])).exitCode, 0);
+assert.deepEqual(calls.at(-1), ['notion-search', { query: '', query_type: 'internal', page_size: 10, max_highlight_length: 0 }], 'no query lists pages');
 reply = () => ok({ pages: [{ id: ID, url: 'https://app.notion.com/p/416cb738358781dea88ef926ac436ff4' }] });
 assert.equal((await cli(['create', '--title', 'T', '--parent', ID])).exitCode, 0);
 assert.deepEqual(calls.at(-1)[1].parent, { type: 'page_id', page_id: ID });

@@ -42,9 +42,10 @@ function page(v) { const id = pageId(v); if (!id) throw new NotionError('invalid
 export const parse = {
   status: () => null,
   search: v => {
-    const { query, limit = 10 } = object(v);
+    const { query = '', limit = 10 } = object(v);
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX.results) throw new NotionError('invalid', `limit must be 1–${MAX.results}.`);
-    return { query: text(query, 'query', MAX.query), limit };
+    // An empty query lists the pages and databases shared with BB (Notion allows it for browsing).
+    return { query: text(query, 'query', MAX.query, { required: false }).trim(), limit };
   },
   fetch: v => ({ page: page(object(v).page) }),
   create: v => { const o = object(v); return { title: text(o.title, 'title', MAX.title), content: text(o.content, 'content', MAX.text, { required: false }), parent: o.parent === undefined ? undefined : page(o.parent) }; },
@@ -106,7 +107,8 @@ export function makeNotion(options, access, connect = connectMcp) {
       if (!Array.isArray(d.results)) throw new NotionError('unexpected', 'Notion returned an unexpected response.');
       const results = d.results.filter(r => typeof r?.id === 'string').slice(0, limit)
         .map(r => ({ id: r.id, title: str(r.title) ?? '', url: link(r.url), type: str(r.type), timestamp: str(r.timestamp) }));
-      return { results, more: d.has_more === true || Boolean(d.next_cursor) || d.results.length > limit };
+      // Notion sends no has_more here; a full page of results may have more behind it.
+      return { results, more: d.has_more === true || Boolean(d.next_cursor) || d.results.length >= limit };
     },
     async fetch({ page }, signal) {
       const d = await call('notion-fetch', { id: page }, signal);

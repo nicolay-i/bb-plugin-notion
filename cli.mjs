@@ -6,7 +6,7 @@ export const CLI = {
   summary: 'Search, read, create and edit pages of the connected Notion workspace',
   commands: [
     { name: 'status', summary: 'Show whether Notion is connected', usage: 'bb notion status [--json]' },
-    { name: 'search', summary: 'Search pages (max 25 results)', usage: 'bb notion search <query> [--limit N] [--json]' },
+    { name: 'search', summary: 'Search pages, or list them without a query (max 25 results)', usage: 'bb notion search [query] [--limit N] [--json]' },
     { name: 'fetch', summary: 'Print a page as Notion-flavored Markdown', usage: 'bb notion fetch <page-id-or-link> [--json]' },
     { name: 'create', summary: 'Create a page (inside --parent, else private)', usage: 'bb notion create --title <title> [--content <markdown>] [--parent <page-id-or-link>] [--json]' },
     { name: 'update', summary: 'Replace one exact passage of a page', usage: 'bb notion update <page-id-or-link> --old <text> --new <text> [--json]' },
