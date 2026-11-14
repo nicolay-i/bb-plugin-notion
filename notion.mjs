@@ -1,8 +1,9 @@
-// Notion pages through the official Notion MCP server. Four tools only; nothing is cached or synced locally.
+// Notion pages through the official Notion MCP server; nothing is cached or synced locally.
 import { McpClient, StreamableHttpTransport, McpError, McpAuthRequiredError } from '@earendil-works/pi-mcp';
 import { createMcpAuthProvider, McpOAuthAuthorizationRequiredError } from '@earendil-works/pi-mcp/oauth';
 
-export const MAX = { query: 500, title: 500, text: 100_000, results: 25 };
+export const MAX = { query: 500, title: 500, text: 100_000, results: 25, list: 50 };
+const unexpected = () => new NotionError('unexpected', 'Notion returned an unexpected response.');
 const NOT_CONNECTED = 'Notion isn’t connected. Connect it in Settings → Notion.';
 const UNKNOWN_CREATE = 'Notion may or may not have created the page. Search for it before creating it again.';
 
@@ -29,6 +30,7 @@ export function pageId(value) {
   return hex ? `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}` : null;
 }
 
+export const SECTIONS = ['recent', 'private', 'favorite', 'shared'];
 const object = v => { if (!v || typeof v !== 'object' || Array.isArray(v)) throw new NotionError('invalid', 'Expected an object.'); return v; };
 function text(v, name, max, { required = true } = {}) {
   if (v === undefined && !required) return undefined;
@@ -48,6 +50,13 @@ export const parse = {
     return { query: text(query, 'query', MAX.query, { required: false }).trim(), limit };
   },
   fetch: v => ({ page: page(object(v).page) }),
+  // One sidebar section page by page (`cursor` from the previous answer), or the pages, folders and databases inside `page`.
+  list: v => {
+    const o = object(v);
+    if (o.page !== undefined) return { page: page(o.page) };
+    if (!SECTIONS.includes(o.section)) throw new NotionError('invalid', `section must be one of ${SECTIONS.join(', ')}.`);
+    return { section: o.section, cursor: text(o.cursor, 'cursor', 2000, { required: false }) };
+  },
   create: v => { const o = object(v); return { title: text(o.title, 'title', MAX.title), content: text(o.content, 'content', MAX.text, { required: false }), parent: o.parent === undefined ? undefined : page(o.parent) }; },
   update: v => { const o = object(v); return { page: page(o.page), oldText: text(o.oldText, 'oldText', MAX.text), newText: text(o.newText ?? '', 'newText', MAX.text, { required: false }) }; },
 };
@@ -61,16 +70,21 @@ export function contentOf(text) {
   const a = text.indexOf(open), b = text.lastIndexOf(close);
   return a >= 0 && b >= a + open.length - 1 ? text.slice(a + open.length, Math.max(b, a + open.length)) : null;
 }
+const item = (type, url, title) => ({ id: pageId(url) ?? url, title: title.trim(), url: link(url), type });
+/** Pages, folders and databases inside a page's content, in page order (Notion writes them as `<page url="…">Title</page>`). */
+export function childrenOf(text) {
+  return [...(contentOf(text) ?? '').matchAll(/<(page|folder|database)\s+url="([^"]+)"[^>]*>([^<]*)<\/\1>/g)].map(m => item(m[1], m[2], m[3]));
+}
 /** Notion MCP's observed envelope: exactly one text part with a JSON object; async or warned writes need a person. */
 function decode(result) {
   if (result.isError === true) {
     const message = result.content?.find(c => c.type === 'text')?.text?.slice(0, 500) || 'Notion refused the request.';
     throw new NotionError('refused', message);
   }
-  if (result.content?.length !== 1 || result.content[0].type !== 'text') throw new NotionError('unexpected', 'Notion returned an unexpected response.');
+  if (result.content?.length !== 1 || result.content[0].type !== 'text') throw unexpected();
   let data;
-  try { data = JSON.parse(result.content[0].text); } catch { throw new NotionError('unexpected', 'Notion returned an unexpected response.'); }
-  if (!data || typeof data !== 'object') throw new NotionError('unexpected', 'Notion returned an unexpected response.');
+  try { data = JSON.parse(result.content[0].text); } catch { throw unexpected(); }
+  if (!data || typeof data !== 'object') throw unexpected();
   if (data.object === 'async_task' || data.warnings?.length) throw new NotionError('needs_review', 'Notion accepted the change with warnings or later; check the page in Notion.');
   return data;
 }
@@ -104,7 +118,7 @@ export function makeNotion(options, access, connect = connectMcp) {
   return {
     async search({ query, limit }, signal) {
       const d = await call('notion-search', { query, query_type: 'internal', page_size: limit, max_highlight_length: 0 }, signal);
-      if (!Array.isArray(d.results)) throw new NotionError('unexpected', 'Notion returned an unexpected response.');
+      if (!Array.isArray(d.results)) throw unexpected();
       const results = d.results.filter(r => typeof r?.id === 'string').slice(0, limit)
         .map(r => ({ id: r.id, title: str(r.title) ?? '', url: link(r.url), type: str(r.type), timestamp: str(r.timestamp) }));
       // Notion sends no has_more here; a full page of results may have more behind it.
@@ -112,9 +126,19 @@ export function makeNotion(options, access, connect = connectMcp) {
     },
     async fetch({ page }, signal) {
       const d = await call('notion-fetch', { id: page }, signal);
-      if (typeof d.text !== 'string') throw new NotionError('unexpected', 'Notion returned an unexpected response.');
+      if (typeof d.text !== 'string') throw unexpected();
       const truncated = d.truncated === true || d.text.length > MAX.text;
       return { page, title: str(d.title), url: link(d.url), text: d.text.slice(0, MAX.text), content: truncated ? null : contentOf(d.text), truncated };
+    },
+    async list({ section, cursor, page }, signal) {
+      if (page) {
+        const d = await call('notion-fetch', { id: page }, signal);
+        if (typeof d.text !== 'string') throw unexpected();
+        return { results: childrenOf(d.text), cursor: null };
+      }
+      const d = await call(`notion-list-${section}-pages`, { limit: MAX.list, ...(cursor ? { cursor } : {}) }, signal);
+      if (!Array.isArray(d.results)) throw unexpected();
+      return { results: d.results.filter(r => typeof r?.url === 'string').map(r => item(str(r.type) ?? 'page', r.url, str(r.title) ?? '')), cursor: str(d.nextCursor) || null };
     },
     async create({ title, content, parent }, signal) {
       // No parent: `draft`, a private workspace-level page of the signed-in user (Notion's documented mode; it can't take a parent).

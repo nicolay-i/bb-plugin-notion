@@ -4,8 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { McpError } from '@earendil-works/pi-mcp';
 import { McpOAuthAuthorizationRequiredError } from '@earendil-works/pi-mcp/oauth';
-import { makeNotion, pageId, parse, contentOf } from './notion.mjs';
-import { replacement, saveDraft } from './edit.mjs';
+import { makeNotion, pageId, parse, contentOf, childrenOf } from './notion.mjs';
 import { runCli } from './cli.mjs';
 import plugin, { makeApi, rpcContract } from './server.mjs';
 import { privateStore } from './protocol.mjs';
@@ -26,34 +25,15 @@ assert.throws(() => parse.fetch({ page: 'nope' }), /page must be/);
 assert.throws(() => parse.create({ title: '' }));
 assert.deepEqual(parse.update({ page: ID, oldText: 'a' }), { page: ID, oldText: 'a', newText: '' });
 assert.throws(() => parse.update({ page: ID, oldText: '', newText: 'b' }));
+assert.deepEqual(parse.list({ section: 'recent' }), { section: 'recent', cursor: undefined });
+assert.deepEqual(parse.list({ page: ID, section: 'x' }), { page: ID });
+for (const bad of [{}, { section: 'trash' }, { section: 'private', cursor: 1 }, { page: 'nope' }]) assert.throws(() => parse.list(bad));
 
-// In-place edits become one unique, whole-line replacement.
-assert.equal(replacement('a\nb', 'a\nb'), null);
-assert.deepEqual(replacement('a\nb\nc', 'a\nB\nc'), { oldText: 'b', newText: 'B' });
-assert.deepEqual(replacement('one two\nx', 'one 2\nx'), { oldText: 'one two', newText: 'one 2' });
-assert.deepEqual(replacement('a\nb', 'a\nb\nc'), { oldText: 'b', newText: 'b\nc' }, 'append anchors to the last line');
-assert.deepEqual(replacement('\nx\n', 'y\nx\n'), { oldText: '\nx', newText: 'y\nx' }, 'leading blank line');
-assert.deepEqual(replacement('x\ny\nx\nz', 'x\ny\nx!\nz'), { oldText: 'y\nx', newText: 'y\nx!' }, 'widened until unique');
-assert.deepEqual(replacement('a\nb\nc', 'a\nc'), { oldText: 'b\nc', newText: 'c' }, 'line deleted');
-assert.throws(() => replacement('', 'new'), /no text/);
-for (const [before, after] of [['k\nk', 'k\nk\nk'], ['p\nq\nr', 'p\nQ\nr\ns'], ['ab\nab\nc', 'ab\nb\nc']]) {
-  const r = replacement(before, after);
-  const at = before.indexOf(r.oldText);
-  assert.equal(at, before.lastIndexOf(r.oldText), 'unique');
-  assert.equal(before.slice(0, at) + r.newText + before.slice(at + r.oldText.length), after, 'applies exactly');
-}
-
-// Regression: after Save the page shows the saved text with exactly one update and no read-back (Notion's fetch lags writes).
-{
-  const sent = [];
-  const page = { ok: true, page: ID, content: 'BB synthetic\nline' };
-  const r = await saveDraft(page, 'BB synthetic\nline · v2', async c => { sent.push(c); return { ok: true, page: ID }; });
-  assert.deepEqual(r, { page: { ...page, content: 'BB synthetic\nline · v2' }, saved: true });
-  assert.deepEqual(sent, [{ oldText: 'line', newText: 'line · v2' }]);
-  assert.deepEqual(await saveDraft(page, page.content, () => assert.fail('no update')), { page, saved: false });
-  assert.deepEqual(await saveDraft(page, 'x', async () => ({ ok: false, error: { code: 'refused', message: 'No' } })), { error: 'No' });
-  assert.match((await saveDraft({ ...page, content: '' }, 'x', () => assert.fail('no update'))).error, /no text/);
-}
+// Children: only page/folder/database tags inside <content>, not the page wrapper or mentions.
+const F = '417cb73835878189b4e1d30d3ff76f3f';
+assert.deepEqual(childrenOf(`<page url="https://app.notion.com/p/${ID}">\n<content>\n<page url="https://app.notion.com/p/${F}">\nChild\n</page>\n<mention-page url="https://app.notion.com/p/${F}"/>\n<database url="https://app.notion.com/p/${F}" inline="true">DB</database>\n<folder url="https://app.notion.com/p/${F}">Files</folder>\n</content>\n</page>`).map(c => [c.type, c.title, c.id]),
+  [['page', 'Child', pageId(F)], ['database', 'DB', pageId(F)], ['folder', 'Files', pageId(F)]]);
+assert.deepEqual(childrenOf('no content'), []);
 
 // makeNotion with a MOCK MCP session.
 let calls = [], reply = () => ok({}), connected = true, dropped = 0;
@@ -66,6 +46,16 @@ reply = () => ok({ results: [{ id: 'p1', title: 'Plan', url: 'https://app.notion
 assert.deepEqual(await api.search({ query: 'plan', limit: 5 }), { ok: true, results: [{ id: 'p1', title: 'Plan', url: 'https://app.notion.com/p/1', type: 'page', timestamp: undefined }], more: false });
 assert.deepEqual(calls.at(-1), ['notion-search', { query: 'plan', query_type: 'internal', page_size: 5, max_highlight_length: 0 }]);
 
+// list: a section page by page with Notion's cursor; ids come from links.
+calls = [];
+reply = () => ok({ results: [{ type: 'page', url: `https://app.notion.com/p/${ID.replace(/-/g, '')}?pvs=204`, title: 'P', icon: '🙂' }, { type: 'database' }], nextCursor: 'c2' });
+assert.deepEqual(await api.list(parse.list({ section: 'private', cursor: 'c1' })), { ok: true, results: [{ id: ID, title: 'P', url: `https://app.notion.com/p/${ID.replace(/-/g, '')}`, type: 'page' }], cursor: 'c2' });
+assert.deepEqual(calls.at(-1), ['notion-list-private-pages', { limit: 50, cursor: 'c1' }]);
+reply = () => ok({ results: [] });
+assert.equal((await api.list(parse.list({ section: 'shared' }))).cursor, null);
+reply = () => ok({ text: `<page url="u">\n<content>\n<page url="https://app.notion.com/p/${ID}">Kid</page>\n</content>\n</page>` });
+assert.deepEqual((await api.list(parse.list({ page: ID }))).results.map(r => r.title), ['Kid']);
+assert.deepEqual(calls.at(-1), ['notion-fetch', { id: ID }]);
 reply = () => ok({ text: 'x'.repeat(100_001), truncated: false, title: 'T' });
 let r = await api.fetch({ page: ID });
 assert.equal(r.text.length, 100_000); assert.equal(r.truncated, true); assert.equal(r.content, null);
@@ -174,4 +164,4 @@ try {
   await Promise.all([store.withRefreshLock(job), store.withRefreshLock(job), store.withRefreshLock(async () => { throw Error('x'); }).catch(() => {}), store.withRefreshLock(job)]);
   assert.equal(peak, 1);
 } finally { rmSync(dir, { recursive: true, force: true }); }
-console.log('ok: notion (MOCK MCP) + edit + cli + rpc + tools');
+console.log('ok: notion (MOCK MCP) + list + cli + rpc + tools');

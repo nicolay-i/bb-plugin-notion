@@ -6,7 +6,7 @@ import { runCli, CLI } from './cli.mjs';
 // Standard Schema v1 without a schema library: the parser is the validator.
 const schema = fn => ({ '~standard': { version: 1, vendor: 'bb-notion', validate: value => { try { return { value: fn(value) }; } catch (e) { return { issues: [{ message: e.message }] }; } } } });
 const any = schema(v => v);
-const METHODS = ['status', 'search', 'fetch', 'create', 'update'];
+const METHODS = ['status', 'search', 'list', 'fetch', 'create', 'update'];
 export const rpcContract = Object.fromEntries(METHODS.map(m => [m, { input: m === 'status' ? schema(v => { if (v !== null && v !== undefined) throw Error('No input.'); return null; }) : schema(parse[m]), output: any }]));
 
 /** Every operation answers `{ ok: true, ... }` or `{ ok: false, error: { code, message } }`; never throws. */
@@ -15,7 +15,7 @@ export function makeApi(notion, status) {
     try { return { ok: true, ...(await fn(input, signal)) }; }
     catch (e) { return { ok: false, error: e instanceof NotionError ? { code: e.code, message: e.message } : { code: 'failed', message: 'Something went wrong.' } }; }
   };
-  return { status: wrap(async () => status()), search: wrap(notion.search), fetch: wrap(notion.fetch), create: wrap(notion.create), update: wrap(notion.update) };
+  return { status: wrap(async () => status()), search: wrap(notion.search), list: wrap(notion.list), fetch: wrap(notion.fetch), create: wrap(notion.create), update: wrap(notion.update) };
 }
 
 const TOOLS = [

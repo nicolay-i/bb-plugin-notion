@@ -5,14 +5,12 @@ import {
   useBbNavigate,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
-import { saveDraft } from "./edit.mjs";
 
 const PANEL = "notion";
 type Fail = { ok: false; error: { code: string; message: string } };
 type Res<T> = ({ ok: true } & T) | Fail;
 type Status = { state: "connected" | "waiting" | "attention" | "disconnected" | "unavailable"; signInUrl: string | null };
 type Hit = { id: string; title: string; url?: string; type?: string };
-type Page = { page: string; title?: string; url?: string; text: string; content: string | null; truncated: boolean };
 
 // Classes copied from @bb/shared-ui Button / Input so no UI package is added.
 const BUTTON =
@@ -131,58 +129,112 @@ function Connection({ inPanel }: { inPanel?: boolean }) {
   );
 }
 
-function SearchView({ query, setQuery, hits, setHits }: { query: string; setQuery: (q: string) => void; hits: Res<{ results: Hit[]; more: boolean }> | null; setHits: (h: Res<{ results: Hit[]; more: boolean }> | null) => void }) {
+type List = Res<{ results: Hit[]; cursor?: string | null; more?: boolean }>;
+const SECTIONS = [["recent", "Recent"], ["private", "Private"], ["favorite", "Favorites"], ["shared", "Shared"]] as const;
+const ICON: Record<string, string> = { database: "GridView", folder: "Folder" };
+const ROW = "flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground hover:bg-state-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+
+/** One item: the title opens it in Notion (BB's browser panel when the client prefers it); pages and folders unfold their children. */
+function Row({ hit }: { hit: Hit }) {
   const call = useNotion();
   const navigate = useBbNavigate();
+  const [open, setOpen] = useState(false);
+  const [kids, setKids] = useState<List | null>(null);
+  const toggle = async () => {
+    setOpen(!open);
+    if (!kids) setKids(await call("list", { page: hit.id }));
+  };
+  // Databases open in Notion: their rows and views are Notion's own UI.
+  const folds = hit.type !== "database";
+  return (
+    <li>
+      <div className="flex items-center gap-1">
+        {folds ? (
+          <button type="button" className={`${GHOST} size-7 px-0`} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${hit.title || "Untitled"}`} onClick={() => void toggle()}>
+            <Icon name={open ? "ChevronDown" : "ChevronRight"} className="size-3.5" aria-hidden="true" />
+          </button>
+        ) : <span className="size-7 shrink-0" />}
+        <button type="button" className={ROW} disabled={!hit.url} onClick={() => hit.url && navigate.openUrl(hit.url)}>
+          <Icon name={ICON[hit.type ?? ""] ?? "AlignLeft"} className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">{hit.title || "Untitled"}</span>
+        </button>
+      </div>
+      {open ? (
+        <div className="pl-6">
+          {!kids ? <p className="px-2 py-1 text-xs text-muted-foreground" role="status">Loading…</p>
+            : !kids.ok ? <Alert>{kids.error.message}</Alert>
+            : kids.results.length === 0 ? <p className="px-2 py-1 text-xs text-muted-foreground">No pages inside.</p>
+            : <Items hits={kids.results} />}
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+function Items({ hits }: { hits: Hit[] }) {
+  return <ul className="space-y-0.5">{hits.map((h) => <Row key={h.id} hit={h} />)}</ul>;
+}
+
+function Browse() {
+  const call = useNotion();
+  const navigate = useBbNavigate();
+  const [query, setQuery] = useState("");
+  const [section, setSection] = useState<string>("recent");
+  const [list, setList] = useState<List | null>(null);
   const [busy, setBusy] = useState(false);
-  // An empty query lists the pages shared with BB.
-  const run = async (q: string) => {
+  const [searched, setSearched] = useState(false);
+  const latest = useRef(0);
+  const load = async (input: object, more?: Hit[]) => {
+    const n = ++latest.current;
     setBusy(true);
-    setHits(await call("search", { query: q.trim(), limit: 25 }));
+    const r = await call<{ results: Hit[] }>("query" in input ? "search" : "list", input);
+    if (n !== latest.current) return; // a newer tab or search replaced this one
+    setList(r.ok && more ? { ...r, results: [...more, ...r.results] } : r);
     setBusy(false);
   };
   useEffect(() => {
-    if (!hits) void run("");
-  }, []);
+    if (!searched) { setList(null); void load({ section }); }
+  }, [section, searched]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    void run(query);
+    const q = query.trim();
+    if (!q) return setSearched(false);
+    setSearched(true);
+    setList(null);
+    void load({ query: q, limit: 25 });
   };
   return (
     <>
       <div className="flex flex-col gap-2 sm:flex-row">
         <form role="search" onSubmit={submit} className="flex min-w-0 flex-1 gap-2">
-          <input type="search" aria-label="Search Notion" placeholder="Search Notion" className={`${FIELD} h-8`} value={query} maxLength={500} onChange={(e) => setQuery(e.target.value)} autoFocus />
-          <button type="submit" className={PRIMARY} disabled={busy}>{busy ? "Searching…" : "Search"}</button>
+          <input type="search" aria-label="Search Notion" placeholder="Search Notion" className={`${FIELD} h-8`} value={query} maxLength={500} onChange={(e) => { setQuery(e.target.value); if (!e.target.value) setSearched(false); }} />
+          <button type="submit" className={PRIMARY} disabled={busy}>Search</button>
         </form>
         <button type="button" className={OUTLINE} onClick={() => navigate.toPluginPanel(PANEL, { subPath: "new" })}>
           <Icon name="Plus" className="size-3.5" aria-hidden="true" />
           New page
         </button>
       </div>
-      <div aria-live="polite">
-        {!hits ? (
-          <p className="text-xs text-muted-foreground" role="status">Loading your Notion pages…</p>
-        ) : !hits.ok ? (
-          <Alert>{hits.error.message}</Alert>
-        ) : hits.results.length === 0 ? (
-          <p className="text-xs text-muted-foreground">No pages found.</p>
-        ) : (
-          <>
-            <ul className="divide-y divide-border rounded-lg border border-border">
-              {hits.results.map((h) => (
-                <li key={h.id}>
-                  <button type="button" className="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-state-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring" onClick={() => navigate.toPluginPanel(PANEL, { subPath: h.id })}>
-                    <Icon name={h.type === "database" ? "GridView" : "AlignLeft"} className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <span className="min-w-0 flex-1 truncate text-sm text-foreground">{h.title || "Untitled"}</span>
-                    {h.type && h.type !== "page" ? <span className="text-xs text-muted-foreground">{h.type}</span> : null}
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {hits.more ? <p className="mt-2 text-xs text-muted-foreground">Showing the first {hits.results.length}. Search to narrow it down.</p> : null}
-          </>
-        )}
+      {searched ? null : (
+        <div role="tablist" aria-label="Notion sections" className="flex gap-1 border-b border-border">
+          {SECTIONS.map(([id, label]) => (
+            <button key={id} type="button" role="tab" aria-selected={section === id} className={`-mb-px border-b-2 px-3 py-1.5 text-xs font-medium ${section === id ? "border-foreground text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`} onClick={() => setSection(id)}>{label}</button>
+          ))}
+        </div>
+      )}
+      <div aria-live="polite" aria-busy={busy}>
+        {!list ? <p className="text-xs text-muted-foreground" role="status">Loading from Notion…</p>
+          : !list.ok ? <Alert>{list.error.message}</Alert>
+          : list.results.length === 0 ? <p className="text-xs text-muted-foreground">Nothing here.</p>
+          : (
+            <>
+              <Items hits={list.results} />
+              {list.cursor ? (
+                <button type="button" className={`${OUTLINE} mt-2`} disabled={busy} onClick={() => void load({ section, cursor: list.cursor }, list.results)}>{busy ? "Loading…" : "Load more"}</button>
+              ) : null}
+              {list.more ? <p className="mt-2 text-xs text-muted-foreground">Showing the first {list.results.length}. Refine the search to narrow it down.</p> : null}
+            </>
+          )}
       </div>
     </>
   );
@@ -193,82 +245,8 @@ function Back() {
   return (
     <button type="button" className={GHOST} onClick={() => navigate.toPluginPanel(PANEL, { subPath: "" })}>
       <Icon name="ChevronLeft" className="size-3.5" aria-hidden="true" />
-      Search
+      Back
     </button>
-  );
-}
-
-function PageView({ id }: { id: string }) {
-  const call = useNotion();
-  const [page, setPage] = useState<Res<Page> | null>(null);
-  const [draft, setDraft] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [note, setNote] = useState<{ error: boolean; text: string } | null>(null);
-  const editor = useRef<HTMLTextAreaElement>(null);
-  const load = useCallback(async () => setPage(await call<Page>("fetch", { page: id })), [call, id]);
-  useEffect(() => {
-    setPage(null);
-    setDraft(null);
-    setNote(null);
-    void load();
-  }, [load]);
-  useEffect(() => {
-    if (draft !== null) editor.current?.focus();
-  }, [draft === null]);
-
-  const save = async () => {
-    if (!page?.ok || draft === null) return;
-    setSaving(true);
-    const r = await saveDraft(page, draft, (change) => call("update", { page: id, ...change }));
-    setSaving(false);
-    if (r.error) return setNote({ error: true, text: r.error });
-    setPage(r.page);
-    setDraft(null);
-    if (r.saved) setNote({ error: false, text: "Saved to Notion." });
-  };
-
-  if (!page) return <p className="text-xs text-muted-foreground" role="status">Loading the page from Notion…</p>;
-  if (!page.ok)
-    return (
-      <>
-        <Back />
-        <Alert>{page.error.message}</Alert>
-      </>
-    );
-  return (
-    <article className="space-y-3" aria-busy={saving}>
-      <div className="flex flex-wrap items-center gap-2">
-        <Back />
-        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{page.title || "Notion page"}</h2>
-        {page.url ? (
-          <a className={OUTLINE} href={page.url} target="_blank" rel="noreferrer">
-            Open in Notion
-            <Icon name="ExternalLink" className="size-3.5" aria-hidden="true" />
-          </a>
-        ) : null}
-        {draft === null ? (
-          <button type="button" className={PRIMARY} disabled={page.content === null} onClick={() => { setNote(null); setDraft(page.content); }}>
-            <Icon name="Edit" className="size-3.5" aria-hidden="true" />
-            Edit
-          </button>
-        ) : (
-          <>
-            <button type="button" className={OUTLINE} disabled={saving} onClick={() => setDraft(null)}>Cancel</button>
-            <button type="button" className={PRIMARY} disabled={saving} onClick={() => void save()}>{saving ? "Saving…" : "Save"}</button>
-          </>
-        )}
-      </div>
-      {page.content === null ? <p className="text-xs text-muted-foreground">{page.truncated ? "This page is too long to show in full here, so editing is off." : "BB can’t edit this kind of page here."} Open it in Notion to edit.</p> : null}
-      {note ? (note.error ? <Alert>{note.text}</Alert> : <p role="status" className="text-xs text-success">{note.text}</p>) : null}
-      {draft === null ? (
-        <pre className="whitespace-pre-wrap break-words rounded-lg border border-border p-4 font-mono text-xs leading-relaxed text-foreground">{page.content ?? page.text}</pre>
-      ) : (
-        <>
-          <textarea ref={editor} aria-label="Page content" className={`${FIELD} min-h-[60vh] py-3 font-mono text-xs leading-relaxed`} value={draft} disabled={saving} onChange={(e) => setDraft(e.target.value)} />
-          <p className="text-xs text-muted-foreground">Edit the text in place. BB sends only the changed passage to Notion; the rest of the page stays as it is.</p>
-        </>
-      )}
-    </article>
   );
 }
 
@@ -283,10 +261,11 @@ function CreateView() {
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const r = await call<{ page: string }>("create", { title: title.trim(), ...(content.trim() ? { content } : {}) });
+    const r = await call<{ page: string; url?: string }>("create", { title: title.trim(), ...(content.trim() ? { content } : {}) });
     setBusy(false);
     if (!r.ok) return setError(r.error.message);
-    navigate.toPluginPanel(PANEL, { subPath: r.page, replace: true });
+    navigate.toPluginPanel(PANEL, { subPath: "", replace: true });
+    if (r.url) navigate.openUrl(r.url);
   };
   return (
     <form className="space-y-3" onSubmit={(e) => void submit(e)} aria-busy={busy}>
@@ -313,8 +292,6 @@ function CreateView() {
 
 function NotionPanel({ subPath }: { subPath: string }) {
   const { status } = useStatus();
-  const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<Res<{ results: Hit[]; more: boolean }> | null>(null);
   const route = decodeURIComponent(subPath.split("/")[0] ?? "");
   const connected = status?.ok && status.state === "connected";
   return (
@@ -326,10 +303,8 @@ function NotionPanel({ subPath }: { subPath: string }) {
           <Connection inPanel />
         ) : route === "new" ? (
           <CreateView />
-        ) : route ? (
-          <PageView id={route} />
         ) : (
-          <SearchView query={query} setQuery={setQuery} hits={hits} setHits={setHits} />
+          <Browse />
         )}
       </div>
     </div>
