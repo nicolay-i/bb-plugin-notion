@@ -6,6 +6,8 @@
 import { mkdirSync, chmodSync, readFileSync, writeFileSync, renameSync, appendFileSync } from 'node:fs';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { startMcpSignIn, completeMcpSignIn } from '@earendil-works/pi-mcp/oauth';
+import { McpAuthRequiredError } from '@earendil-works/pi-mcp';
+import { McpOAuthAuthorizationRequiredError } from '@earendil-works/pi-mcp/oauth';
 import { connectMcp } from './notion.mjs';
 import { renderPage } from './pages.mjs';
 
@@ -28,6 +30,8 @@ export function viewOf(data, now) {
   if (!p) return data.oauth?.tokens ? 'connected' : 'ready';
   if (p.phase === 'waiting') return p.expiresAt > now ? 'waiting' : 'expired';
   if (p.phase === 'denied') return 'denied';
+  if (p.phase === 'check_failed') return 'check_failed';
+  if (p.phase === 'exchanging' && now - p.at > STALE && data.oauth?.tokens) return 'check_failed';
   if (p.phase === 'starting' || p.phase === 'exchanging') return now - p.at > STALE ? 'failed' : 'waiting';
   return 'failed';
 }
@@ -97,6 +101,16 @@ export function makeHandlers(directory, { origin, base }, sdk = { startMcpSignIn
   // BB auth:local already rejects foreign origins; this keeps the spike's exact-origin + token check.
   function csrf(req, data) { return req.headers.get('origin') === origin && req.headers.get('content-type')?.split(';')[0] === 'application/json' && same(req.headers.get('x-notion-csrf'), data.csrf); }
   const fail = name => { const next = load(); next.pending = { phase: 'failed', expiresAt: 0 }; if (next.oauth) delete next.oauth.tokens; save(next); stage(name); };
+  let checking;
+  const check = () => checking ??= (async () => {
+    try {
+      await sdk.listTools(options);
+      const next = load(); delete next.pending; save(next); stage('oauth_complete');
+    } catch (e) {
+      if (e instanceof McpAuthRequiredError || e instanceof McpOAuthAuthorizationRequiredError) return fail('oauth_access_rejected');
+      const next = load(); next.pending = { phase: 'check_failed' }; save(next); stage('oauth_check_failed');
+    }
+  })().finally(() => { checking = undefined; });
 
   return async function handle(req) {
     const url = new URL(req.url);
@@ -114,6 +128,7 @@ export function makeHandlers(directory, { origin, base }, sdk = { startMcpSignIn
       const data = load();
       if (!csrf(req, data)) return plain('Request rejected.', 403);
       const view = viewOf(data, now()), p = data.pending;
+      if (view === 'check_failed') { await check(); return json({ checked: true }); }
       if (p?.phase === 'waiting' && view === 'waiting' && startedHere(req, p)) return json({ redirect: p.authorization.authorizationUrl });
       // A fresh, finished-without-access or still-waiting attempt may start over (a waiting one from another
       // browser replaces it). Never during an exchange or once connected. Each attempt: new state + PKCE + cookie.
@@ -141,8 +156,8 @@ export function makeHandlers(directory, { origin, base }, sdk = { startMcpSignIn
       try {
         await sdk.completeMcpSignIn({ ...options, authorization: pending.authorization, response: { state: url.searchParams.get('state'), code: url.searchParams.get('code'), iss: url.searchParams.get('iss') ?? undefined } });
       } catch { fail('oauth_exchange_failed'); return back(); }
-      try { await sdk.listTools(options); } catch { fail('oauth_check_failed'); return back(); }
-      const next = load(); delete next.pending; save(next); stage('oauth_complete');
+      const next = load(); next.pending = { phase: 'check_failed' }; save(next);
+      await check();
       return back();
     }
     return plain('Not found.', 404);

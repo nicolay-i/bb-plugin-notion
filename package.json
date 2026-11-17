@@ -1,6 +1,7 @@
 {
   "name": "bb-plugin-notion",
   "version": "0.1.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "bb": {
@@ -17,5 +18,8 @@
   },
   "dependencies": {
     "@earendil-works/pi-mcp": "1.5.2"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.132"
   }
 }

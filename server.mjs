@@ -39,7 +39,7 @@ export default function plugin(bb) {
   const getApi = () => {
     if (api) return api;
     const priv = privateStore(directory());
-    const notion = makeNotion(mcpOptions(priv.store, origin, base), { load: priv.store.load, dropTokens: priv.dropTokens });
+    const notion = makeNotion(mcpOptions(priv.store, origin, base), { load: () => stateOf(priv.load(), Date.now()) === 'connected' ? priv.store.load() : undefined, dropTokens: priv.dropTokens });
     // Sign-in always happens at BB's app address (the OAuth redirect target), whichever address BB was opened at.
     return api = makeApi(notion, () => ({ state: origin ? stateOf(priv.load(), Date.now()) : 'unavailable', signInUrl: origin ? origin + base + '/' : null }));
   };

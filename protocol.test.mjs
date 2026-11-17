@@ -3,14 +3,15 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { makeHandlers, viewOf, appOrigin, stateOf, privateStore } from './protocol.mjs';
+import { McpOAuthAuthorizationRequiredError } from '@earendil-works/pi-mcp/oauth';
 
 const ORIGIN = 'https://bb.example.ts.net', BASE = '/api/v1/plugins/notion/http';
 const dir = mkdtempSync(tmpdir() + '/notion-ui-test-');
-let t = 1_000_000, n = 0, failExchange = false, failCheck = false;
+let t = 1_000_000, n = 0, failExchange = false, failCheck = false, checkCalls = 0, releaseCheck;
 const sdk = {
   startMcpSignIn: async o => { assert.equal(o.redirectUrl, ORIGIN + BASE + '/callback'); n++; return { kind: 'redirect', state: 'state' + n, authorizationUrl: 'https://notion.example/authorize?s=' + n }; },
   completeMcpSignIn: async o => { if (failExchange) throw Error('x'); o.store.save({ tokens: { access_token: 'fake' } }); },
-  listTools: async () => { if (failCheck) throw Error('x'); },
+  listTools: async () => { checkCalls++; if (failCheck === 'hold') await new Promise(resolve => { releaseCheck = resolve; }); if (failCheck === 'invalid') throw new McpOAuthAuthorizationRequiredError(); if (failCheck && failCheck !== 'hold') throw Error('network'); },
 };
 const handle = makeHandlers(dir, { origin: ORIGIN, base: BASE }, sdk, () => t);
 const host = new URL(ORIGIN).host;
@@ -82,24 +83,48 @@ try {
   assert.equal(await view(await req('/')), 'failed');
   failExchange = false;
 
-  // Exchange works but Notion rejects the access: not "connected", token dropped.
+  // A temporary check failure preserves access and can be retried after a handler restart.
   const d = await start(csrf);
   failCheck = true;
   await req('/callback?state=state4&code=c', { jar: d.jar });
+  assert.equal(await view(await req('/')), 'check_failed');
+  assert.ok(privateStore(dir).load().oauth.tokens);
+  assert.equal(await status(), 'attention');
+  assert.equal(viewOf({ pending: { phase: 'exchanging', at: 0 }, oauth: { tokens: {} } }, 180_000), 'check_failed');
+  // A fresh module has a fresh in-memory store, like a restarted process.
+  const { makeHandlers: afterRestart } = await import('./protocol.mjs?restart-test');
+  const restarted = afterRestart(dir, { origin: ORIGIN, base: BASE }, sdk, () => t);
+  failCheck = 'hold';
+  const requestRetry = () => restarted(new Request(ORIGIN + BASE + '/start', { method: 'POST', headers: { host, 'x-forwarded-proto': 'https', origin: ORIGIN, 'content-type': 'application/json', 'x-notion-csrf': csrf }, body: '{}' }));
+  const countBefore = checkCalls;
+  const one = requestRetry(), two = requestRetry();
+  assert.equal(checkCalls, countBefore + 1, 'concurrent retries share one check');
+  releaseCheck();
+  [r] = await Promise.all([one, two]);
+  failCheck = false;
+  assert.equal((await r.json()).checked, true);
+  assert.equal(await status(), 'connected');
+  assert.equal(n, 4, 'verification does not start another OAuth attempt');
+  // Reset synthetic state for an independent explicit authorization rejection.
+  privateStore(dir).save({ csrf });
+  const rejected = await start(csrf);
+  failCheck = 'invalid';
+  await req('/callback?state=state5&code=c', { jar: rejected.jar });
   assert.equal(await view(await req('/')), 'failed');
+  assert.equal(privateStore(dir).load().oauth?.tokens, undefined);
   failCheck = false;
 
   const e = await start(csrf);
   t += 13 * 3600_000;
   assert.equal(await view(await req('/')), 'expired');
-  assert.equal(await view(await req('/callback?state=state5&code=c', { jar: e.jar })), 'invalid_link');
+  assert.equal(await view(await req('/callback?state=state6&code=c', { jar: e.jar })), 'invalid_link');
 
   const f = await start(csrf);
-  r = await req('/callback?state=state6&code=c', { jar: f.jar });
+  r = await req('/callback?state=state7&code=c', { jar: f.jar });
   assert.equal(r.status, 303);
   assert.equal(await view(await req('/')), 'connected');
   assert.equal(await status(), 'connected');
-  assert.equal(await view(await req('/callback?state=state6&code=c', { jar: f.jar })), 'invalid_link', 'replay refused');
+  assert.equal(await view(await req('/callback?state=state7&code=c', { jar: f.jar })), 'invalid_link', 'replay refused');
   assert.equal((await req('/start', { method: 'POST', csrf, jar: f.jar })).status, 409, 'no restart when connected');
 
   // Stale in-flight phases (process died) become retryable failures; an exchange in flight is not "connected".
