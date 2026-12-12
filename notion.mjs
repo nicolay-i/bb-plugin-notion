@@ -49,7 +49,12 @@ export const parse = {
     // An empty query lists the pages and databases shared with BB (Notion allows it for browsing).
     return { query: text(query, 'query', MAX.query, { required: false }).trim(), limit };
   },
-  fetch: v => ({ page: page(object(v).page) }),
+  fetch: v => {
+    const value = object(v).page, id = page(value);
+    const hash = URL.canParse(value) ? new URL(value).hash.slice(1) : '';
+    const block = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.test(hash) ? pageId(hash) : null;
+    return block ? { page: id, block } : { page: id };
+  },
   // One sidebar section page by page (`cursor` from the previous answer), or the pages, folders and databases inside `page`.
   list: v => {
     const o = object(v);
@@ -69,6 +74,17 @@ export function contentOf(text) {
   const open = '<content>\n', close = '\n</content>';
   const a = text.indexOf(open), b = text.lastIndexOf(close);
   return a >= 0 && b >= a + open.length - 1 ? text.slice(a + open.length, Math.max(b, a + open.length)) : null;
+}
+// Notion MCP doesn't include block ids in the page body. Match the block's title to a Markdown line.
+function sectionOf(content, title) {
+  if (!content || !title?.trim()) return null;
+  const lines = content.split('\n');
+  const heading = line => line.match(/^[ \t]*(#{1,6})[ \t]+(.+)$/);
+  const start = lines.findIndex(line => heading(line)?.[2].trim() === title.trim());
+  if (start < 0) return lines.find(line => line.trim() === title.trim()) ?? null;
+  const level = heading(lines[start])[1].length;
+  const end = lines.findIndex((line, i) => i > start && (heading(line)?.[1].length ?? Infinity) <= level);
+  return lines.slice(start, end < 0 ? lines.length : end).join('\n').trimEnd();
 }
 const item = (type, url, title) => ({ id: pageId(url) ?? url, title: title.trim(), url: link(url), type });
 /** Pages, folders and databases inside a page's content, in page order (Notion writes them as `<page url="…">Title</page>`). */
@@ -124,9 +140,16 @@ export function makeNotion(options, access, connect = connectMcp) {
       // Notion sends no has_more here; a full page of results may have more behind it.
       return { results, more: d.has_more === true || Boolean(d.next_cursor) || d.results.length >= limit };
     },
-    async fetch({ page }, signal) {
+    async fetch({ page, block }, signal) {
       const d = await call('notion-fetch', { id: page }, signal);
       if (typeof d.text !== 'string') throw unexpected();
+      if (block) {
+        const b = await call('notion-fetch', { id: block }, signal);
+        const section = d.truncated === true ? null : sectionOf(contentOf(d.text), str(b.title));
+        if (section === null) throw new NotionError('not_found', 'Couldn’t locate the block in the Notion page.');
+        const truncated = section.length > MAX.text;
+        return { page, block, title: str(d.title), url: link(d.url), text: section.slice(0, MAX.text), content: truncated ? null : section, truncated };
+      }
       const truncated = d.truncated === true || d.text.length > MAX.text;
       return { page, title: str(d.title), url: link(d.url), text: d.text.slice(0, MAX.text), content: truncated ? null : contentOf(d.text), truncated };
     },

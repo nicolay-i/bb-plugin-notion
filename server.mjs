@@ -21,7 +21,7 @@ export function makeApi(notion, status) {
 const TOOLS = [
   { name: 'notion_search', method: 'search', label: ['Searching Notion', 'Searched Notion'], description: 'Search the connected Notion workspace (pages and databases the user shared with BB); an empty query lists them. Returns ids, titles and links.',
     parameters: { type: 'object', additionalProperties: false, properties: { query: { type: 'string', maxLength: MAX.query }, limit: { type: 'integer', minimum: 1, maximum: MAX.results, default: 10 } } } },
-  { name: 'notion_fetch', method: 'fetch', label: ['Reading a Notion page', 'Read a Notion page'], description: 'Read a Notion page as Notion-flavored Markdown. `page` is a page id or a Notion link.',
+  { name: 'notion_fetch', method: 'fetch', label: ['Reading a Notion page', 'Read a Notion page'], description: 'Read a Notion page as Notion-flavored Markdown. `page` is a page id or a Notion link. A link with a block anchor reads only that block or section.',
     parameters: { type: 'object', additionalProperties: false, required: ['page'], properties: { page: { type: 'string' } } } },
   { name: 'notion_create_page', method: 'create', label: ['Creating a Notion page', 'Created a Notion page'], description: 'Create one Notion page: inside `parent` (a page id or link) when given, otherwise as a new private page. `content` is Notion-flavored Markdown. Never repeat a create that answered `unknown_outcome`; search for the title first.',
     parameters: { type: 'object', additionalProperties: false, required: ['title'], properties: { title: { type: 'string', maxLength: MAX.title }, content: { type: 'string', maxLength: MAX.text }, parent: { type: 'string' } } } },

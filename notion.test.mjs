@@ -10,6 +10,9 @@ import plugin, { makeApi, rpcContract } from './server.mjs';
 import { privateStore } from './protocol.mjs';
 
 const ID = '416cb738-3587-81de-a88e-f926ac436ff4';
+const BLOCK = '416cb738-3587-8129-af59-d2295bdbfbcd';
+const PAGE_LINK = `https://app.notion.com/p/Cafe-${ID.replace(/-/g, '')}?source=copy_link`;
+const BLOCK_LINK = `${PAGE_LINK}#${BLOCK.replace(/-/g, '')}`;
 const ok = data => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
 
 // pageId: ids, UUIDs and Notion links only.
@@ -22,6 +25,8 @@ assert.deepEqual(parse.search({}), { query: '', limit: 10 }, 'empty query lists 
 assert.deepEqual(parse.search({ query: '  ' }), { query: '', limit: 10 });
 for (const bad of [{ query: 1 }, { query: 'x'.repeat(501) }, { query: 'a', limit: 26 }, { query: 'a', limit: 1.5 }, null, []]) assert.throws(() => parse.search(bad));
 assert.throws(() => parse.fetch({ page: 'nope' }), /page must be/);
+for (const link of [BLOCK_LINK, `${PAGE_LINK}#${BLOCK.toUpperCase()}`]) assert.deepEqual(parse.fetch({ page: link }), { page: ID, block: BLOCK });
+for (const link of [PAGE_LINK, `${PAGE_LINK}#x`, `${PAGE_LINK}#prefix-${BLOCK}`, ID]) assert.deepEqual(parse.fetch({ page: link }), { page: ID });
 assert.throws(() => parse.create({ title: '' }));
 assert.deepEqual(parse.update({ page: ID, oldText: 'a' }), { page: ID, oldText: 'a', newText: '' });
 assert.throws(() => parse.update({ page: ID, oldText: '', newText: 'b' }));
@@ -38,7 +43,7 @@ assert.deepEqual(childrenOf('no content'), []);
 // makeNotion with a MOCK MCP session.
 let calls = [], reply = () => ok({}), connected = true, dropped = 0;
 const access = { load: () => (connected ? { tokens: { access_token: 'fake' } } : {}), dropTokens: () => { dropped++; connected = false; } };
-const connect = async () => ({ client: { callTool: async (name, args) => { calls.push([name, args]); return reply(name); } }, close: async () => {} });
+const connect = async () => ({ client: { callTool: async (name, args) => { calls.push([name, args]); return reply(name, args); } }, close: async () => {} });
 const notion = makeNotion({ serverUrl: 'mock' }, access, connect);
 const api = makeApi(notion, () => ({ state: 'connected', signInUrl: 'https://bb.example.ts.net/x/' }));
 
@@ -65,6 +70,28 @@ assert.equal(r.content, 'line 1\nline 2'); assert.equal(r.url, 'https://app.noti
 assert.equal(contentOf('<content>\n</content>'), '');
 assert.equal(contentOf('no wrapper'), null);
 assert.deepEqual(calls.at(-1), ['notion-fetch', { id: ID }]);
+
+// An anchored fetch resolves the block title, then returns only the matching Markdown.
+const section = '### 2. Memory\nText\n#### Details\nNested text';
+const body = `## Parent\n${section}\n\n### 3. Next\nOther text\n## End`;
+const fullText = `<page>\n<content>\n${body}\n</content>\n</page>`;
+const blockInput = parse.fetch({ page: BLOCK_LINK });
+const answerBlock = title => (_name, { id }) => ok(id === BLOCK ? { title, text: '' } : { title: 'Page', text: fullText });
+calls = []; reply = answerBlock('2. Memory');
+assert.deepEqual(await api.fetch(blockInput), { ok: true, page: ID, block: BLOCK, title: 'Page', url: undefined, text: section, content: section, truncated: false });
+assert.deepEqual(calls, [['notion-fetch', { id: ID }], ['notion-fetch', { id: BLOCK }]]);
+assert.equal((await runCli(['fetch', BLOCK_LINK], api)).stdout, section + '\n');
+reply = answerBlock('3. Next');
+assert.equal((await api.fetch(blockInput)).content, '### 3. Next\nOther text', 'stop at higher-level heading');
+reply = answerBlock('Other text');
+assert.equal((await api.fetch(blockInput)).content, 'Other text');
+reply = answerBlock('Missing block');
+const missing = await api.fetch(blockInput);
+assert.equal(missing.error?.code, 'not_found');
+assert.equal(missing.text, undefined);
+calls = [];
+assert.deepEqual(await api.fetch(parse.fetch({ page: PAGE_LINK })), { ok: true, page: ID, title: 'Page', url: undefined, text: fullText, content: body, truncated: false });
+assert.deepEqual(calls, [['notion-fetch', { id: ID }]]);
 
 reply = () => ok({ pages: [{ id: '416cb738358781dea88ef926ac436ff4', url: 'https://app.notion.com/p/416cb738358781dea88ef926ac436ff4' }] });
 assert.deepEqual(await api.create({ title: 'T', content: undefined }), { ok: true, page: ID, url: 'https://app.notion.com/p/416cb738358781dea88ef926ac436ff4' });
