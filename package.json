@@ -1,12 +1,12 @@
 {
-  "name": "bb-plugin-notion",
+  "name": "bb-plugin-notion-mcp",
   "version": "0.1.0",
   "license": "MIT",
   "private": true,
   "type": "module",
   "bb": {
-    "name": "Notion [Experimental]",
-    "description": "Search, read, create and edit Notion pages from BB, agents and the CLI through Notion’s official MCP sign-in.",
+    "name": "Notion MCP",
+    "description": "Find, create and update Notion pages from BB or through your agent, using Notion's official sign-in.",
     "branding": {
       "icon": "AlignLeft"
     },
@@ -21,5 +21,22 @@
   },
   "devDependencies": {
     "@get-bb/plugin-sdk": "0.6.132"
+  },
+  "keywords": [
+    "bb-plugin",
+    "notion",
+    "mcp",
+    "notes"
+  ],
+  "engines": {
+    "bb": ">=0.52.0",
+    "bbPluginSdk": ">=0.6.132"
+  },
+  "bbMarketplace": {
+    "category": "memory-and-context",
+    "screenshots": [
+      "./screenshots/search-page.jpg",
+      "./screenshots/create-page.jpg"
+    ]
   }
 }
