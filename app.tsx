@@ -4,6 +4,7 @@ import {
   experimental_Icon as Icon,
   useBbNavigate,
   useRpc,
+  type PluginPendingInteractionProps,
 } from "@get-bb/plugin-sdk/app";
 
 const PANEL = "notion";
@@ -311,7 +312,28 @@ function NotionPanel({ subPath }: { subPath: string }) {
   );
 }
 
+/** The user's explicit yes before an agent's `notion_trash_page` moves a page to Trash. */
+function TrashConfirm({ interaction, submit, cancel }: PluginPendingInteractionProps) {
+  const p = (interaction.payload ?? {}) as { title?: unknown; url?: unknown };
+  const title = typeof p.title === "string" && p.title ? p.title : "Untitled page";
+  const url = typeof p.url === "string" && /^https:\/\//.test(p.url) ? p.url : null;
+  const [busy, setBusy] = useState(false);
+  const answer = (confirm: boolean) => { setBusy(true); void submit({ confirm }); };
+  return (
+    <div className="flex flex-col gap-3 rounded-md border border-border p-3 text-sm">
+      <p>An agent wants to move this Notion page to Trash (restorable from Trash in Notion):</p>
+      <p className="font-medium">{url ? <a href={url} target="_blank" rel="noreferrer" className="underline">{title}</a> : title}</p>
+      <div className="flex gap-2">
+        <button type="button" className={PRIMARY} disabled={busy} onClick={() => answer(true)}>Move to Trash</button>
+        <button type="button" className={OUTLINE} disabled={busy} onClick={() => answer(false)}>Keep page</button>
+        <button type="button" className={GHOST} disabled={busy} onClick={() => { setBusy(true); void cancel(); }}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 export default definePluginApp((app) => {
+  app.slots.pendingInteraction({ id: "trash-confirm", component: TrashConfirm });
   app.slots.settingsSection({ id: "connection", component: () => <Connection /> });
   app.slots.navPanel({ id: "notion", title: "Notion", icon: "AlignLeft", path: PANEL, component: NotionPanel });
 });

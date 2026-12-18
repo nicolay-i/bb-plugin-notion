@@ -63,6 +63,7 @@ export const parse = {
     return { section: o.section, cursor: text(o.cursor, 'cursor', 2000, { required: false }) };
   },
   create: v => { const o = object(v); return { title: text(o.title, 'title', MAX.title), content: text(o.content, 'content', MAX.text, { required: false }), parent: o.parent === undefined ? undefined : page(o.parent) }; },
+  trash: v => ({ page: page(object(v).page) }),
   update: v => { const o = object(v); return { page: page(o.page), oldText: text(o.oldText, 'oldText', MAX.text), newText: text(o.newText ?? '', 'newText', MAX.text, { required: false }) }; },
 };
 
@@ -183,6 +184,11 @@ export function makeNotion(options, access, connect = connectMcp) {
       const created = d.pages?.[0];
       if (d.pages?.length !== 1 || typeof created?.id !== 'string') throw new NotionError('unknown_outcome', UNKNOWN_CREATE);
       return { page: pageId(created.id) ?? created.id, url: link(created.url) };
+    },
+    // Only after the user confirmed this exact page in BB's form (server.mjs); Notion keeps it restorable in Trash.
+    async trash({ page }, signal) {
+      await call('notion-delete-pages', { page_ids: [page], user_confirmed: true }, signal, { once: true });
+      return { page };
     },
     async update({ page, oldText, newText }, signal) {
       await call('notion-update-page', { page_id: page, command: 'update_content', content_updates: [{ old_str: oldText, new_str: newText }], allow_async: false }, signal);

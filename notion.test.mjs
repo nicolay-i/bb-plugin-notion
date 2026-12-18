@@ -6,7 +6,7 @@ import { McpError } from '@earendil-works/pi-mcp';
 import { McpOAuthAuthorizationRequiredError } from '@earendil-works/pi-mcp/oauth';
 import { makeNotion, pageId, parse, contentOf, childrenOf } from './notion.mjs';
 import { runCli } from './cli.mjs';
-import plugin, { makeApi, rpcContract } from './server.mjs';
+import plugin, { makeApi, rpcContract, trashWithConfirmation, CONFIRM_TRASH } from './server.mjs';
 import { privateStore } from './protocol.mjs';
 
 const ID = '416cb738-3587-81de-a88e-f926ac436ff4';
@@ -188,7 +188,7 @@ try {
   assert.deepEqual(rpcContract.status.input['~standard'].validate(null), { value: null });
   assert.deepEqual(await reg.rpc.status(null), { ok: true, state: 'disconnected', signInUrl: 'https://bb.example.ts.net/api/v1/plugins/notion/http/' });
   assert.equal((await reg.rpc.search({ query: 'q', limit: 1 })).error.code, 'not_connected', 'real store has no access yet');
-  assert.deepEqual(reg.tools.map(t => t.name), ['notion_search', 'notion_fetch', 'notion_create_page', 'notion_update_page']);
+  assert.deepEqual(reg.tools.map(t => t.name), ['notion_search', 'notion_fetch', 'notion_create_page', 'notion_update_page', 'notion_trash_page']);
   assert.ok(reg.tools.every(t => t.parameters.type === 'object' && t.presentation.label.pending.length <= 80));
   const bad = await reg.tools[1].execute({ page: 'nope' }, {});
   assert.equal(bad.isError, true);
@@ -203,4 +203,22 @@ try {
   await Promise.all([store.withRefreshLock(job), store.withRefreshLock(job), store.withRefreshLock(async () => { throw Error('x'); }).catch(() => {}), store.withRefreshLock(job)]);
   assert.equal(peak, 1);
 } finally { rmSync(dir, { recursive: true, force: true }); }
+// Trash: only after the user confirmed this exact page in BB's form; a decline or a cancel sends nothing to Notion.
+{
+  const seen = [];
+  const fakeApi = { fetch: async ({ page }) => ({ ok: true, page, title: 'Old copy', url: 'https://app.notion.com/p/x', text: 'Here is the result' }), trash: async ({ page }) => { seen.push(page); return { ok: true, page }; } };
+  for (const [answer, trashed] of [[{ outcome: 'submitted', value: { confirm: true } }, true], [{ outcome: 'submitted', value: { confirm: false } }, false], [{ outcome: 'cancelled', reason: 'x' }, false]]) {
+    seen.length = 0; let asked;
+    const r = await trashWithConfirmation(fakeApi, { requestInput: async req => { asked = req; return answer; } }, { page: ID }, { threadId: 'thr_1' });
+    assert.deepEqual(asked.payload, { page: ID, title: 'Old copy', url: 'https://app.notion.com/p/x' });
+    assert.equal(asked.rendererId, CONFIRM_TRASH);
+    assert.deepEqual(seen, trashed ? [ID] : [], JSON.stringify(answer));
+    assert.equal(r.isError, !trashed);
+  }
+  const db = await trashWithConfirmation({ ...fakeApi, fetch: async () => ({ ok: true, text: '<database url="x">' }) }, { requestInput: async () => assert.fail('no form for a database') }, { page: ID }, { threadId: 't' });
+  assert.equal(JSON.parse(db.content[0].text).error.code, 'invalid');
+  calls = []; reply = () => ok({});
+  assert.deepEqual(await api.trash({ page: ID }), { ok: true, page: ID });
+  assert.deepEqual(calls, [['notion-delete-pages', { page_ids: [ID], user_confirmed: true }]]);
+}
 console.log('ok: notion (MOCK MCP) + list + cli + rpc + tools');

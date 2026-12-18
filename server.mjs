@@ -15,7 +15,7 @@ export function makeApi(notion, status) {
     try { return { ok: true, ...(await fn(input, signal)) }; }
     catch (e) { return { ok: false, error: e instanceof NotionError ? { code: e.code, message: e.message } : { code: 'failed', message: 'Something went wrong.' } }; }
   };
-  return { status: wrap(async () => status()), search: wrap(notion.search), list: wrap(notion.list), fetch: wrap(notion.fetch), create: wrap(notion.create), update: wrap(notion.update) };
+  return { status: wrap(async () => status()), search: wrap(notion.search), list: wrap(notion.list), fetch: wrap(notion.fetch), create: wrap(notion.create), update: wrap(notion.update), trash: wrap(notion.trash) };
 }
 
 const TOOLS = [
@@ -27,7 +27,25 @@ const TOOLS = [
     parameters: { type: 'object', additionalProperties: false, required: ['title'], properties: { title: { type: 'string', maxLength: MAX.title }, content: { type: 'string', maxLength: MAX.text }, parent: { type: 'string' } } } },
   { name: 'notion_update_page', method: 'update', label: ['Editing a Notion page', 'Edited a Notion page'], description: 'Replace one exact passage of a Notion page’s content. `oldText` must occur exactly once in the page as returned by notion_fetch; `newText` replaces it (empty deletes it).',
     parameters: { type: 'object', additionalProperties: false, required: ['page', 'oldText', 'newText'], properties: { page: { type: 'string' }, oldText: { type: 'string', maxLength: MAX.text }, newText: { type: 'string', maxLength: MAX.text } } } },
+  { name: 'notion_trash_page', method: 'trash', label: ['Moving a Notion page to Trash', 'Moved a Notion page to Trash'], description: 'Move one Notion page to Trash (restorable from Trash in Notion). Use only when the user asked to delete this page. BB first asks the user to confirm the exact page; nothing is deleted if they decline.',
+    parameters: { type: 'object', additionalProperties: false, required: ['page'], properties: { page: { type: 'string' } } } },
 ];
+export const CONFIRM_TRASH = 'trash-confirm';
+const text = (value, isError = false) => ({ content: [{ type: 'text', text: JSON.stringify(value) }], isError });
+
+/** Trash only after the user confirmed this page's title and link in the thread; agents never pass the confirmation themselves. */
+export async function trashWithConfirmation(api, ui, { page }, { threadId, signal }) {
+  const found = await api.fetch({ page }, signal);
+  if (!found.ok) return text(found, true);
+  if (/^\s*<database\b/.test(found.text)) return text({ ok: false, error: { code: 'invalid', message: 'This is a database; only pages can be moved to Trash here.' } }, true);
+  const payload = { page, title: found.title ?? '', url: found.url ?? null };
+  const answer = await ui.requestInput({ threadId, rendererId: CONFIRM_TRASH, title: 'Move Notion page to Trash', payload,
+    presentation: { label: { pending: 'Waiting for confirmation to trash a Notion page', completed: 'Answered: trash a Notion page' } },
+    describeSubmission: v => ({ title: v?.confirm === true ? 'Confirmed: move to Trash' : 'Declined', detail: payload.title }) }, { signal });
+  if (answer.outcome !== 'submitted' || answer.value?.confirm !== true) return text({ ok: false, error: { code: 'declined', message: 'The user did not confirm; nothing was moved to Trash.' } }, true);
+  const result = await api.trash({ page }, signal);
+  return text(result, !result.ok);
+}
 const INSTRUCTIONS = 'Notion tools act on the user’s real Notion workspace. Read before you edit: call notion_fetch and copy `oldText` exactly. Create or change pages only when the user asked for it.';
 
 export default function plugin(bb) {
@@ -53,9 +71,10 @@ export default function plugin(bb) {
       name: t.name, description: t.description, parameters: t.parameters,
       ...(t.name === 'notion_search' ? { instructions: INSTRUCTIONS } : {}),
       presentation: { label: { pending: t.label[0], completed: t.label[1] } },
-      async execute(args, { signal }) {
+      async execute(args, { signal, threadId }) {
         let input;
         try { input = parse[t.method](args); } catch (e) { return { content: [{ type: 'text', text: e.message }], isError: true }; }
+        if (t.method === 'trash') return trashWithConfirmation(getApi(), bb.ui, input, { threadId, signal });
         const result = await getApi()[t.method](input, signal);
         return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: !result.ok };
       },
