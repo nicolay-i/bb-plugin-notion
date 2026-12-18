@@ -131,6 +131,19 @@ export function makeNotion(options, access, connect = connectMcp) {
     } finally { await session?.close().catch(() => {}); }
   }
 
+  // A database takes new pages through its data source, titled by its own title column (e.g. `Name`), not `page_id`.
+  async function placeIn(parent, signal) {
+    const d = await call('notion-fetch', { id: parent }, signal);
+    if (typeof d.text !== 'string') throw unexpected();
+    if (!d.text.startsWith('<database')) return { where: { parent: { type: 'page_id', page_id: parent } }, titleKey: 'title' };
+    const sources = [...d.text.matchAll(/<data-source url="collection:\/\/([0-9a-f-]{36})">[\s\S]*?<data-source-state>\s*(\{.*\})\s*<\/data-source-state>/g)];
+    if (sources.length !== 1) throw new NotionError('invalid', 'parent database must have exactly one data source.');
+    let schema; try { schema = JSON.parse(sources[0][2]).schema; } catch { throw unexpected(); }
+    const titleKey = Object.values(schema ?? {}).find(p => p?.type === 'title')?.name;
+    if (typeof titleKey !== 'string') throw unexpected();
+    return { where: { parent: { type: 'data_source_id', data_source_id: sources[0][1] } }, titleKey };
+  }
+
   return {
     async search({ query, limit }, signal) {
       const d = await call('notion-search', { query, query_type: 'internal', page_size: limit, max_highlight_length: 0 }, signal);
@@ -165,8 +178,8 @@ export function makeNotion(options, access, connect = connectMcp) {
     },
     async create({ title, content, parent }, signal) {
       // No parent: `draft`, a private workspace-level page of the signed-in user (Notion's documented mode; it can't take a parent).
-      const where = parent ? { parent: { type: 'page_id', page_id: parent } } : { creation_mode: 'draft' };
-      const d = await call('notion-create-pages', { ...where, allow_async: false, pages: [{ properties: { title }, ...(content ? { content } : {}) }] }, signal, { once: true });
+      const { where, titleKey } = parent ? await placeIn(parent, signal) : { where: { creation_mode: 'draft' }, titleKey: 'title' };
+      const d = await call('notion-create-pages', { ...where, allow_async: false, pages: [{ properties: { [titleKey]: title }, ...(content ? { content } : {}) }] }, signal, { once: true });
       const created = d.pages?.[0];
       if (d.pages?.length !== 1 || typeof created?.id !== 'string') throw new NotionError('unknown_outcome', UNKNOWN_CREATE);
       return { page: pageId(created.id) ?? created.id, url: link(created.url) };

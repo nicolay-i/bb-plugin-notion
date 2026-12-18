@@ -93,12 +93,24 @@ calls = [];
 assert.deepEqual(await api.fetch(parse.fetch({ page: PAGE_LINK })), { ok: true, page: ID, title: 'Page', url: undefined, text: fullText, content: body, truncated: false });
 assert.deepEqual(calls, [['notion-fetch', { id: ID }]]);
 
-reply = () => ok({ pages: [{ id: '416cb738358781dea88ef926ac436ff4', url: 'https://app.notion.com/p/416cb738358781dea88ef926ac436ff4' }] });
+const created = ok({ pages: [{ id: '416cb738358781dea88ef926ac436ff4', url: 'https://app.notion.com/p/416cb738358781dea88ef926ac436ff4' }] });
+let parentText = '<page url="x">\n</page>';
+reply = name => name === 'notion-fetch' ? ok({ text: parentText }) : created;
 assert.deepEqual(await api.create({ title: 'T', content: undefined }), { ok: true, page: ID, url: 'https://app.notion.com/p/416cb738358781dea88ef926ac436ff4' });
 assert.deepEqual(calls.at(-1), ['notion-create-pages', { creation_mode: 'draft', allow_async: false, pages: [{ properties: { title: 'T' } }] }]);
 assert.deepEqual(await api.create(parse.create({ title: 'T', parent: 'https://www.notion.so/x-416cb738358781dea88ef926ac436ff4' })), { ok: true, page: ID, url: 'https://app.notion.com/p/416cb738358781dea88ef926ac436ff4' });
 assert.deepEqual(calls.at(-1), ['notion-create-pages', { parent: { type: 'page_id', page_id: ID }, allow_async: false, pages: [{ properties: { title: 'T' } }] }], 'a parent page, never with draft mode');
 assert.throws(() => parse.create({ title: 'T', parent: 'nope' }));
+// A database parent: its single data source and its title column (Notion rejects `page_id` for a database).
+const SOURCE = 'c2877af1-9b4c-42af-abdd-4bed2badba61';
+const source = id => `<data-source url="collection://${id}">\n<data-source-state>\n{"name":"Docs","schema":{"Name":{"name":"Name","type":"title"},"Tags":{"name":"Tags","type":"multi_select"}}}\n</data-source-state>\n</data-source>`;
+parentText = `<database url="x">\n<data-sources>\n${source(SOURCE)}\n</data-sources>\n</database>`;
+assert.equal((await api.create({ title: 'T', parent: ID })).ok, true);
+assert.deepEqual(calls.at(-1), ['notion-create-pages', { parent: { type: 'data_source_id', data_source_id: SOURCE }, allow_async: false, pages: [{ properties: { Name: 'T' } }] }]);
+calls = []; parentText = `<database url="x">\n${source(SOURCE)}\n${source(ID)}\n</database>`;
+assert.equal((await api.create({ title: 'T', parent: ID })).error?.code, 'invalid', 'several data sources: refuse, never guess');
+assert.equal(calls.length, 1, 'nothing created');
+parentText = '<page url="x">\n</page>';
 // A create whose answer is lost after sending is `unknown_outcome`, sent once, never retried.
 for (const [why, answer] of [['network', () => { throw Error('ECONNRESET'); }], ['protocol', () => { throw new McpError(-32603, 'MCP response stream failed'); }], ['envelope', () => ({ content: [] })], ['no page', () => ok({ pages: [] })]]) {
   calls = []; reply = answer;
@@ -151,7 +163,7 @@ assert.deepEqual(calls.at(-1)[1].query, 'road map');
 assert.equal((await cli(['search', 'x', '--limit', 'many'])).exitCode, 2);
 assert.equal((await cli(['search'])).exitCode, 0);
 assert.deepEqual(calls.at(-1), ['notion-search', { query: '', query_type: 'internal', page_size: 10, max_highlight_length: 0 }], 'no query lists pages');
-reply = () => ok({ pages: [{ id: ID, url: 'https://app.notion.com/p/416cb738358781dea88ef926ac436ff4' }] });
+reply = name => name === 'notion-fetch' ? ok({ text: parentText }) : created;
 assert.equal((await cli(['create', '--title', 'T', '--parent', ID])).exitCode, 0);
 assert.deepEqual(calls.at(-1)[1].parent, { type: 'page_id', page_id: ID });
 reply = () => ok({ page_id: ID });
